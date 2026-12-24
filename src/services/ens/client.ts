@@ -1,5 +1,5 @@
 import { type ExternalProvider, type JsonRpcProvider, Web3Provider } from '@ethersproject/providers'
-import { type Address, createClient, custom, http } from 'viem'
+import { createClient, custom, getAddress, http } from 'viem'
 import { mainnet, sepolia } from 'viem/chains'
 import { getEnsAddress, getEnsName, normalize } from 'viem/ens'
 
@@ -21,13 +21,17 @@ export const createEnsClient = async (rpcProvider: JsonRpcProvider) => {
 
   const transport =
     rpcProvider instanceof Web3Provider
-      ? custom(rpcProvider.provider as Required<ExternalProvider>)
+      ? custom(rpcProvider.provider as Required<ExternalProvider>, { retryCount: 0 }) // viem would retry reverted calls
       : http(rpcProvider.connection.url)
 
   const client = createClient({ chain, transport })
 
   return {
     resolveName: (name: string) => getEnsAddress(client, { name: normalize(name) }),
-    lookupAddress: (address: string) => getEnsName(client, { address: address as Address }),
+    lookupAddress: async (address: string) => {
+      const name = await getEnsName(client, { address: getAddress(address) })
+      // viem doesn't check the returned name, which can contain hidden or look-alike characters
+      return name && normalize(name) === name ? name : null
+    },
   }
 }

@@ -94,6 +94,19 @@ describe('domains', () => {
       expect(getCallTargets()).toEqual([UNIVERSAL_RESOLVER])
     })
 
+    it.each(['safe\u200b.eth', 'Safe.eth'])('should ignore names that are not normalized (%j)', async (name) => {
+      const { provider } = createProvider(() => Promise.resolve(encodeName(name)))
+
+      expect(await lookupAddress(provider, ADDRESS)).toBe(undefined)
+    })
+
+    it('should not look up invalid addresses', async () => {
+      const { provider, getCallTargets } = createProvider(() => Promise.resolve(encodeName('safe.eth')))
+
+      expect(await lookupAddress(provider, 'safe')).toBe(undefined)
+      expect(getCallTargets()).toEqual([])
+    })
+
     it('should log an error if lookup fails', async () => {
       const { provider } = createProvider(() => Promise.reject({ code: 4001, message: 'bad lookupAddress' }))
 
