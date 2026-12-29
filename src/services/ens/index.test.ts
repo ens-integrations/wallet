@@ -17,6 +17,25 @@ const encodeAddress = (address: string) =>
 const encodeName = (name: string) =>
   defaultAbiCoder.encode(['string', 'address', 'address'], [name, RESOLVER, RESOLVER])
 
+// Revert of `UniversalResolver` for a name without a resolver
+const NOT_FOUND = {
+  code: 3,
+  message: 'execution reverted',
+  data: `0x77209fe8${defaultAbiCoder.encode(['bytes'], ['0x']).slice(2)}`,
+}
+
+// Revert that asks the client to fetch offchain data (CCIP Read)
+const OFFCHAIN_LOOKUP = {
+  code: 3,
+  message: 'execution reverted',
+  data: `0x556f1830${defaultAbiCoder
+    .encode(
+      ['address', 'string[]', 'bytes', 'bytes4', 'bytes'],
+      [UNIVERSAL_RESOLVER, ['https://gateway.example/{sender}/{data}'], '0x1234', '0x12345678', '0x'],
+    )
+    .slice(2)}`,
+}
+
 const createProvider = (ethCall: () => Promise<string>, chainId = 1) => {
   const request = jest.fn(({ method }: { method: string; params?: any[] }) =>
     method === 'eth_call' ? ethCall() : Promise.resolve(`0x${chainId.toString(16)}`),
@@ -77,6 +96,34 @@ describe('domains', () => {
       expect(logError).toHaveBeenCalledWith('101: Failed to resolve the address', expect.any(String))
     })
 
+    it.each([
+      ['not nested', (error: object) => error],
+      ['nested in data', (error: object) => ({ code: -32603, message: 'Internal error', data: error })],
+      [
+        'nested in data.originalError',
+        (error: object) => ({ code: -32603, message: 'execution reverted', data: { originalError: error } }),
+      ],
+      ['nested as JSON', (error: object) => ({ code: -32603, message: 'Error', body: JSON.stringify({ error }) })],
+    ])('should read reverts from wallet errors (%s)', async (_, wrapError) => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        headers: new Map([['Content-Type', 'application/json']]),
+        json: () => Promise.resolve({ data: '0x5678' }),
+      })
+
+      const ethCall = jest
+        .fn()
+        .mockRejectedValueOnce(wrapError(OFFCHAIN_LOOKUP))
+        .mockResolvedValueOnce(encodeAddress(ADDRESS))
+        .mockRejectedValueOnce(wrapError(NOT_FOUND))
+      const { provider } = createProvider(ethCall)
+
+      expect(await resolveName(provider, 'offchain.eth')).toBe(ADDRESS)
+      expect(await resolveName(provider, 'missing.eth')).toBe(undefined)
+      expect(ethCall).toHaveBeenCalledTimes(3)
+      expect(logError).not.toHaveBeenCalled()
+    })
+
     it('should not look up names on chains without ENS', async () => {
       const { provider, getCallTargets } = createProvider(() => Promise.resolve(encodeAddress(ADDRESS)), 100)
 
@@ -100,10 +147,13 @@ describe('domains', () => {
       expect(await lookupAddress(provider, ADDRESS)).toBe(undefined)
     })
 
-    it('should not look up invalid addresses', async () => {
+    it.each([
+      ['format', 'safe'],
+      ['checksum', '0xD8dA6BF26964aF9D7eEd9e03E53415D37aA96045'],
+    ])('should not look up addresses with an invalid %s', async (_, address) => {
       const { provider, getCallTargets } = createProvider(() => Promise.resolve(encodeName('safe.eth')))
 
-      expect(await lookupAddress(provider, 'safe')).toBe(undefined)
+      expect(await lookupAddress(provider, address)).toBe(undefined)
       expect(getCallTargets()).toEqual([])
     })
 
